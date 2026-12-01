@@ -1148,7 +1148,9 @@
                 const removeBtn = modalEl.querySelector('#removeRandomizationGroupBtn');
 
                 const startData = parseComponentData(group.startEl);
-                const mode = startData.pool_across_randomize_groups === false ? 'between_blocks' : 'shuffle_all';
+                // Match compiler semantics: pooling ("Shuffle Everything Together")
+                // is only active when the flag is explicitly true.
+                const mode = startData.pool_across_randomize_groups === true ? 'shuffle_all' : 'between_blocks';
                 if (betweenEl) betweenEl.checked = mode === 'between_blocks';
                 if (allEl) allEl.checked = mode === 'shuffle_all';
                 if (groupIdEl) {
@@ -1393,9 +1395,9 @@
                     bracket.dataset.loopKey = key;
                     bracket.dataset.rangeType = 'randomize';
                     const startData = parseComponentData(group.startEl);
-                    const modeLabel = startData.pool_across_randomize_groups === false
-                        ? 'Randomize Between Blocks'
-                        : 'Shuffle Everything Together';
+                    const modeLabel = startData.pool_across_randomize_groups === true
+                        ? 'Shuffle Everything Together'
+                        : 'Randomize Between Blocks';
                     bracket.title = `${modeLabel} • click to edit`;
 
                     const topHandle = document.createElement('div');

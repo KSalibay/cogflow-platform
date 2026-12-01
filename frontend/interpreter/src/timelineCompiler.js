@@ -1404,17 +1404,6 @@
       return out;
     };
 
-    const buildBalancedBoolSchedule = (total, pTrue, randomFn = rng) => {
-      const n = Math.max(0, Number.parseInt(total, 10) || 0);
-      if (n <= 0) return [];
-      const p = clamp(pTrue, 0, 1);
-      const nTrue = Math.max(0, Math.min(n, Math.round(n * p)));
-      const schedule = [];
-      for (let i = 0; i < nTrue; i++) schedule.push(true);
-      for (let i = nTrue; i < n; i++) schedule.push(false);
-      return shuffleWithRng(schedule, randomFn);
-    };
-
     const toUniqueFiniteNumbers = (raw) => {
       const out = [];
       const seen = new Set();
@@ -1430,31 +1419,6 @@
       return out;
     };
 
-    const buildBalancedPairSchedule = (total, aVals, bVals, randomFn = rng) => {
-      const n = Math.max(0, Number.parseInt(total, 10) || 0);
-      const a = Array.isArray(aVals) ? aVals : [];
-      const b = Array.isArray(bVals) ? bVals : [];
-      if (n <= 0 || a.length === 0 || b.length === 0) return [];
-
-      const combos = [];
-      for (const av of a) {
-        for (const bv of b) {
-          combos.push({ a: av, b: bv });
-        }
-      }
-      if (combos.length === 0) return [];
-
-      const out = [];
-      while (out.length < n) {
-        const cycle = shuffleWithRng(combos, randomFn);
-        for (const c of cycle) {
-          out.push(c);
-          if (out.length >= n) break;
-        }
-      }
-      return out;
-    };
-
     const gaborCounterbalanceState = (() => {
       if (!isObject(opts)) return null;
       if (!isObject(opts.__gaborCounterbalanceState)) {
@@ -1463,38 +1427,44 @@
       return opts.__gaborCounterbalanceState;
     })();
 
-    const refillBalancedBoolQueue = (state, pTrue, minCount) => {
-      if (!isObject(state)) return;
-      const target = Math.max(1, Number.parseInt(minCount, 10) || 1);
-      const p = clamp(pTrue, 0, 1);
-      const q = Array.isArray(state.queue) ? state.queue : [];
-      state.queue = q;
-      while (state.queue.length < target) {
-        const chunkSize = Math.max(target, 24);
-        state.queue.push(...buildBalancedBoolSchedule(chunkSize, p, rng));
-      }
+    const getCounterbalanceBucket = (stateKey) => {
+      if (!isObject(gaborCounterbalanceState)) return null;
+      const bucket = isObject(gaborCounterbalanceState[stateKey]) ? gaborCounterbalanceState[stateKey] : {};
+      gaborCounterbalanceState[stateKey] = bucket;
+      return bucket;
     };
 
+    // Exact per-request counterbalancing: each block receives the exact number
+    // of `true` assignments implied by its probability (not a probabilistic or
+    // pooled draw). The fractional remainder is carried over to the next
+    // same-signature block so repeated blocks stay balanced overall.
     const takeBalancedBoolPlan = (stateKey, pTrue, count) => {
       const n = Math.max(0, Number.parseInt(count, 10) || 0);
       if (n <= 0) return [];
-      if (!isObject(gaborCounterbalanceState)) {
-        return buildBalancedBoolSchedule(n, pTrue, rng);
-      }
-      const bucket = isObject(gaborCounterbalanceState[stateKey]) ? gaborCounterbalanceState[stateKey] : {};
-      gaborCounterbalanceState[stateKey] = bucket;
-      refillBalancedBoolQueue(bucket, pTrue, n);
-      return bucket.queue.splice(0, n);
+      const p = clamp(pTrue, 0, 1);
+
+      const bucket = getCounterbalanceBucket(stateKey);
+      const carry = (bucket && Number.isFinite(bucket.carry)) ? bucket.carry : 0;
+      const exact = (n * p) + carry;
+      const nTrue = Math.max(0, Math.min(n, Math.round(exact)));
+      if (bucket) bucket.carry = exact - nTrue;
+
+      const schedule = [];
+      for (let i = 0; i < nTrue; i++) schedule.push(true);
+      for (let i = nTrue; i < n; i++) schedule.push(false);
+      return shuffleWithRng(schedule, rng);
     };
 
-    const refillPairQueue = (state, aVals, bVals, minCount) => {
-      if (!isObject(state)) return;
+    // Exact per-request pair counterbalancing: every (a, b) combination gets the
+    // same exact count within a block; a remainder that cannot be split evenly
+    // is drawn from a persistent shuffled rotation so leftovers balance out
+    // across repeated same-signature blocks.
+    const takeBalancedPairPlan = (stateKey, aVals, bVals, count) => {
+      const n = Math.max(0, Number.parseInt(count, 10) || 0);
+      if (n <= 0) return [];
       const a = Array.isArray(aVals) ? aVals : [];
       const b = Array.isArray(bVals) ? bVals : [];
-      if (a.length === 0 || b.length === 0) return;
-
-      const target = Math.max(1, Number.parseInt(minCount, 10) || 1);
-      state.queue = Array.isArray(state.queue) ? state.queue : [];
+      if (a.length === 0 || b.length === 0) return [];
 
       const combos = [];
       for (const av of a) {
@@ -1502,21 +1472,26 @@
           combos.push({ a: av, b: bv });
         }
       }
-      while (state.queue.length < target) {
-        state.queue.push(...shuffleWithRng(combos, rng));
-      }
-    };
 
-    const takeBalancedPairPlan = (stateKey, aVals, bVals, count) => {
-      const n = Math.max(0, Number.parseInt(count, 10) || 0);
-      if (n <= 0) return [];
-      if (!isObject(gaborCounterbalanceState)) {
-        return buildBalancedPairSchedule(n, aVals, bVals, rng);
+      const perCombo = Math.floor(n / combos.length);
+      const plan = [];
+      for (const c of combos) {
+        for (let i = 0; i < perCombo; i++) plan.push(c);
       }
-      const bucket = isObject(gaborCounterbalanceState[stateKey]) ? gaborCounterbalanceState[stateKey] : {};
-      gaborCounterbalanceState[stateKey] = bucket;
-      refillPairQueue(bucket, aVals, bVals, n);
-      return bucket.queue.splice(0, n);
+
+      let remainder = n - plan.length;
+      if (remainder > 0) {
+        const bucket = getCounterbalanceBucket(stateKey);
+        let cycle = (bucket && Array.isArray(bucket.cycle)) ? bucket.cycle : [];
+        while (remainder > 0) {
+          if (cycle.length === 0) cycle = shuffleWithRng(combos, rng);
+          plan.push(cycle.shift());
+          remainder -= 1;
+        }
+        if (bucket) bucket.cycle = cycle;
+      }
+
+      return shuffleWithRng(plan, rng);
     };
 
     const applyGaborBlockCounterbalance = (generatedTrials) => {
@@ -1538,8 +1513,17 @@
       const targetLocationOpts = normalizeOptions(values.target_location).map(v => (v ?? '').toString().trim().toLowerCase());
       const hasBothTargetSides = targetLocationOpts.includes('left') && targetLocationOpts.includes('right');
       const pTargetLeftRaw = Number(values.target_left_probability);
-      const targetPlan = (Number.isFinite(pTargetLeftRaw) && hasBothTargetSides)
-        ? takeBalancedBoolPlan(`target-left:${cbSig}`, clamp(pTargetLeftRaw, 0, 1), generatedTrials.length)
+      // When no explicit probability is set (e.g. bidirectional-cue blocks that
+      // just list both target sides), fall back to the option-list proportion
+      // (typically 0.5) so left/right counts are still exactly balanced instead
+      // of probabilistically sampled.
+      const sideOptionCount = targetLocationOpts.filter(v => v === 'left' || v === 'right').length;
+      const leftOptionCount = targetLocationOpts.filter(v => v === 'left').length;
+      const pTargetLeft = Number.isFinite(pTargetLeftRaw)
+        ? clamp(pTargetLeftRaw, 0, 1)
+        : (sideOptionCount > 0 ? leftOptionCount / sideOptionCount : 0.5);
+      const targetPlan = hasBothTargetSides
+        ? takeBalancedBoolPlan(`target-left:${cbSig}`, pTargetLeft, generatedTrials.length)
         : null;
 
       const spatialCueTargetMode = (values.spatial_cue_target_mode ?? 'couple_target_to_cue').toString().trim().toLowerCase();
@@ -1580,13 +1564,50 @@
       const valueTarget = (values.value_target_value ?? 'any').toString().trim().toLowerCase();
       const valueNonTarget = (values.value_non_target_value ?? 'any').toString().trim().toLowerCase();
       if (valueTarget === 'high' || valueTarget === 'low' || valueTarget === 'neutral') {
+        const isUnilateralCueCoupled = (trial) => {
+          const cue = (trial.spatial_cue ?? 'none').toString().trim().toLowerCase();
+          return Number.isFinite(pCueValidRaw)
+            && spatialCueTargetMode !== 'preserve_target_distribution'
+            && (cue === 'left' || cue === 'right');
+        };
+        const currentSide = (trial) => (
+          ((trial.target_location ?? '').toString().trim().toLowerCase() === 'right') ? 'right' : 'left'
+        );
+
+        // When neither a target plan nor cue-validity coupling determines the
+        // side, couple the target to the value cue: trials where the value cue
+        // uniquely identifies a side keep that side, while trials where both
+        // sides carry the target value are assigned from an exactly balanced
+        // plan instead of the per-trial coin flip used during generation.
+        const ambiguousIndices = [];
+        const forcedSides = new Array(generatedTrials.length).fill(null);
+        if (!targetPlan) {
+          for (let i = 0; i < generatedTrials.length; i++) {
+            if (isUnilateralCueCoupled(generatedTrials[i])) continue;
+            const lv = (generatedTrials[i].left_value ?? 'neutral').toString().trim().toLowerCase();
+            const rv = (generatedTrials[i].right_value ?? 'neutral').toString().trim().toLowerCase();
+            const leftMatch = lv === valueTarget;
+            const rightMatch = rv === valueTarget;
+            if (leftMatch !== rightMatch) {
+              forcedSides[i] = leftMatch ? 'left' : 'right';
+            } else {
+              ambiguousIndices.push(i);
+            }
+          }
+        }
+        const ambiguousPlan = takeBalancedBoolPlan(`value-target-left:${cbSig}`, 0.5, ambiguousIndices.length);
+        const ambiguousSideByIndex = new Map();
+        for (let j = 0; j < ambiguousIndices.length; j++) {
+          ambiguousSideByIndex.set(ambiguousIndices[j], ambiguousPlan[j] === true ? 'left' : 'right');
+        }
+
         for (let i = 0; i < generatedTrials.length; i++) {
           const trial = generatedTrials[i];
-          const desired = targetPlan
+          const chosen = targetPlan
             ? (targetPlan[i] ? 'left' : 'right')
-            : (((trial.target_location ?? '').toString().trim().toLowerCase() === 'right') ? 'right' : 'left');
-
-          const chosen = desired;
+            : (isUnilateralCueCoupled(trial)
+              ? currentSide(trial)
+              : (forcedSides[i] ?? ambiguousSideByIndex.get(i) ?? currentSide(trial)));
 
           trial.target_location = chosen;
           trial.value_target_value = valueTarget;
@@ -2489,6 +2510,11 @@
       return items.some((it) => isInstructionLikeItem(it));
     };
 
+    const isAutoMiniblockBreakItem = (node) => (
+      isObject(node)
+      && (node._auto_inserted_miniblock_break === true || node?.data?.plugin_type === 'miniblock-break')
+    );
+
     const getMiniblockStructure = (blockItem) => {
       if (!isObject(blockItem)) return null;
       return (
@@ -2741,6 +2767,11 @@
         choices: forceWait ? 'NO_KEYS' : breakKeys,
         trial_duration: forceWait ? breakDurationMs : null,
         response_ends_trial: forceWait ? false : true,
+        _auto_inserted_miniblock_break: true,
+        // Breaks applied across pooled/shared blocks count trials globally.
+        ...(Array.isArray(blockItem._miniblock_condition_sources)
+          ? { _auto_inserted_miniblock_global_counter: true }
+          : {}),
         data: {
           plugin_type: 'miniblock-break',
           task_type: 'miniblock-break',
@@ -2897,7 +2928,11 @@
         continue;
       }
 
-      const pooledExpandedChunks = [];
+      // "Shuffle Everything Together": pool the contents of adjacent opted-in
+      // randomize groups and interleave the generated trials of every pooled
+      // block at the individual-trial level (between as well as within blocks),
+      // instead of only shuffling whole-block order.
+      const pooledChildItems = [];
       let j = i;
       for (; j < orderedSiblingItems.length && isPoolableSiblingRandomizeGroup(orderedSiblingItems[j]); j++) {
         const groupNode = orderedSiblingItems[j];
@@ -2906,15 +2941,40 @@
           : (Array.isArray(groupNode.timeline)
             ? groupNode.timeline
             : (Array.isArray(groupNode.components) ? groupNode.components : []));
-        const groupChunks = chunkItemsForShuffle(groupChildItems).map((chunk) => expandTimeline(chunk, opts, level + 1));
-        for (const expandedChunk of groupChunks) {
-          pooledExpandedChunks.push(expandedChunk);
-        }
+        pooledChildItems.push(...groupChildItems);
       }
 
-      const shuffledPool = shuffleChunksPreservingInstructionLike(pooledExpandedChunks);
-      for (const expandedChunk of shuffledPool) {
-        out.push(...expandedChunk);
+      const pooledBlocks = pooledChildItems.filter((child) => isObject(child) && child.type === 'block');
+      const pooledSharedMiniblock = pooledBlocks.length === pooledChildItems.length && pooledBlocks.length > 0
+        ? getMiniblockStructure(pooledBlocks[0])
+        : null;
+      const hasPooledSharedMiniblock = pooledSharedMiniblock?.enabled === true && pooledBlocks.every((child) => {
+        const candidate = getMiniblockStructure(child);
+        return candidate?.enabled === true && JSON.stringify(candidate) === JSON.stringify(pooledSharedMiniblock);
+      });
+      const pooledOpts = hasPooledSharedMiniblock ? { ...(opts || {}), suppressMiniblockStructure: true } : opts;
+
+      const pooledExpandedChunks = chunkItemsForShuffle(pooledChildItems)
+        .map((chunk) => expandTimeline(chunk, pooledOpts, level + 1));
+      const pooledExpandedItems = pooledExpandedChunks.flat();
+
+      // If per-chunk miniblock breaks were already inserted (blocks with
+      // differing break settings), keep each expanded chunk intact so break
+      // cadence stays deterministic inside that chunk. Otherwise interleave at
+      // the trial level.
+      const shuffledPool = pooledExpandedItems.some(isAutoMiniblockBreakItem)
+        ? shuffleChunksPreservingInstructionLike(pooledExpandedChunks)
+        : shuffleChunksPreservingInstructionLike(chunkItemsForShuffle(pooledExpandedItems));
+
+      const pooledTimeline = shuffledPool.flat();
+      if (hasPooledSharedMiniblock) {
+        const sharedBlock = {
+          ...pooledBlocks[0],
+          _miniblock_condition_sources: pooledBlocks
+        };
+        out.push(...applyMiniblockStructureToExpandedTrials(pooledTimeline, sharedBlock));
+      } else {
+        out.push(...pooledTimeline);
       }
 
       i = j - 1;

@@ -1,5 +1,31 @@
 # CogFlow Builder & Interpreter Changelog
 
+## December 1, 2026
+
+### Gabor Task: Exact Counterbalancing and True "Shuffle Everything Together"
+
+- "Shuffle Everything Together" randomize brackets now interleave generated trials at the
+  individual-trial level — between as well as within the pooled blocks — instead of only
+  shuffling whole-block order (requested by Evelyn & Kelly for the Gabor attention task).
+  - Blocks sharing an identical mini-block structure keep a single global break cadence
+    (e.g. a break every N trials across the pooled, interleaved sequence).
+  - "Randomize Between Blocks" is unchanged: each block's trials stay contiguous.
+  - Fixed: the `pool_across_randomize_groups` flag was dropped by Builder export and
+    import, so brackets authored as "Shuffle Everything Together" silently compiled as
+    "Randomize Between Blocks". The bracket tooltip and modal now reflect the actual
+    compiled mode.
+- Gabor Block counterbalancing now generates the exact number of trials per condition
+  cell and shuffles the order, consistently for all block types (previously only some
+  cells were exact while others were probabilistically sampled):
+  - Bidirectional-cue blocks get exactly balanced left/right target counts, including
+    when no explicit `target_left_probability` is set.
+  - Value-coupled blocks with the same value cue on both sides assign the target side
+    from an exactly balanced plan instead of a per-trial coin flip.
+  - Directional-cue validity (e.g. 80% valid / 20% invalid) remains exact per block at
+    any block length; fractional per-block counts are carried over so repeated blocks
+    stay balanced overall.
+  - Covered by `tools/smoke_test_gabor_counterbalance_pooling.js`.
+
 ## September 23, 2026
 
 ### Informed Consent Publishing
